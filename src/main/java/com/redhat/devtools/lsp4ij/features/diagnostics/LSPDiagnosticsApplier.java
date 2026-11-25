@@ -17,15 +17,27 @@ import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.components.Service;
 import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.editor.markup.RangeHighlighter;
+import com.intellij.openapi.roots.ModuleRootEvent;
+import com.intellij.openapi.roots.ModuleRootListener;
+import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiFile;
+import com.intellij.util.Alarm;
 import com.intellij.util.concurrency.AppExecutorUtil;
 import com.redhat.devtools.lsp4ij.LSPIJUtils;
+import com.redhat.devtools.lsp4ij.LanguageServiceAccessor;
+import com.redhat.devtools.lsp4ij.OpenedDocument;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * Service that applies LSP diagnostics reactively when the server sends publishDiagnostics.
@@ -40,8 +52,72 @@ public final class LSPDiagnosticsApplier implements Disposable {
 
     private final Project project;
 
+    /**
+     * Registry key: keep the applied diagnostics in step with the code insight context of the file.
+     *
+     * <p>Since 2025.x a highlighter belongs to a code insight context (the module of the file, or a default
+     * one while the file has none), and an editor renders only the highlighters of the context it shows.
+     * {@link UpdateHighlightersUtil} reuses and removes only the highlighters of the context current at the
+     * time of the call, so a diagnostic applied before the file got its module (a project whose module is
+     * created after the editor opened) stays in the markup with the old context: not drawn, yet counted by
+     * the problem solver, and never replaced because the server keeps publishing the same diagnostic. Its
+     * twin from the new context appears next to it once the diagnostics change.</p>
+     *
+     * <p>With the key on, every application removes the highlighters the previous one left in this project and
+     * did not get reused, whatever their context, and a roots change (a module added, removed or re-rooted)
+     * applies the diagnostics of every opened document again, once the burst of changes settles. Off by
+     * default: nothing is remembered and nothing extra runs — the previous behaviour.</p>
+     */
+    public static final String CONTEXT_AWARE_KEY = "lsp4ij.diagnostics.contextAware";
+
+    private static final int ROOTS_CHANGE_DELAY_MS = 500;
+
+    private final Alarm refreshAlarm = new Alarm(Alarm.ThreadToUse.POOLED_THREAD, this);
+
+    /**
+     * The highlighters the previous application left on each document of this project, kept only with
+     * {@link #CONTEXT_AWARE_KEY} on. All LSP diagnostics of a document are one group ({@link #GROUP_ID}), so
+     * one set per document is enough. Per project, since a document is shared by every project that opens it
+     * while its markup is not; read and written on the EDT only.
+     */
+    private final Map<Document, Set<RangeHighlighter>> appliedHighlighters = new WeakHashMap<>();
+
     public LSPDiagnosticsApplier(@NotNull Project project) {
         this.project = project;
+        project.getMessageBus().connect(this).subscribe(ModuleRootListener.TOPIC, new ModuleRootListener() {
+            @Override
+            public void rootsChanged(@NotNull ModuleRootEvent event) {
+                if (isContextAware()) {
+                    // Roots change in bursts (project load, npm install, exclusions), and the file is bound to
+                    // its new context only after the change is through: apply once, after it settles.
+                    refreshAlarm.cancelAllRequests();
+                    refreshAlarm.addRequest(LSPDiagnosticsApplier.this::refreshOpenedDocuments, ROOTS_CHANGE_DELAY_MS);
+                }
+            }
+        });
+    }
+
+    private static boolean isContextAware() {
+        try {
+            return Registry.is(CONTEXT_AWARE_KEY, false);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Applies the diagnostics of every document a started server has open again. */
+    private void refreshOpenedDocuments() {
+        if (project.isDisposed()) {
+            return;
+        }
+        for (var server : LanguageServiceAccessor.getInstance(project).getStartedServers()) {
+            for (OpenedDocument openedDocument : server.getOpenedDocuments()) {
+                VirtualFile file = openedDocument.getFile();
+                if (file != null && file.isValid()) {
+                    scheduleRefresh(file, null);
+                }
+            }
+        }
     }
 
     @NotNull
@@ -151,10 +227,41 @@ public final class LSPDiagnosticsApplier implements Disposable {
                 null,
                 data.groupId
         );
+
+        if (isContextAware()) {
+            removeStaleHighlighters(data);
+        } else if (!appliedHighlighters.isEmpty()) {
+            appliedHighlighters.clear();
+        }
+    }
+
+    /**
+     * Remembers the highlighters of this application and removes those the previous application left that
+     * this one did not reuse — those of another code insight context, which {@link UpdateHighlightersUtil}
+     * neither sees nor removes. See {@link #CONTEXT_AWARE_KEY}.
+     */
+    private void removeStaleHighlighters(@NotNull HighlightsToApply data) {
+        Set<RangeHighlighter> current = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (HighlightInfo info : data.highlights) {
+            RangeHighlighter highlighter = info.getHighlighter();
+            if (highlighter != null && highlighter.isValid()) {
+                current.add(highlighter);
+            }
+        }
+        Set<RangeHighlighter> previous = current.isEmpty()
+                ? appliedHighlighters.remove(data.document)
+                : appliedHighlighters.put(data.document, current);
+        if (previous != null) {
+            for (RangeHighlighter highlighter : previous) {
+                if (!current.contains(highlighter) && highlighter.isValid()) {
+                    highlighter.dispose();
+                }
+            }
+        }
     }
 
     @Override
     public void dispose() {
-        // Nothing to clean up
+        appliedHighlighters.clear();
     }
 }

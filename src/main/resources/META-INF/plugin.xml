@@ -405,6 +405,9 @@
                 serviceImplementation="com.redhat.devtools.lsp4ij.installation.download.MavenArtifactFetcherManager"/>
         <applicationService
                 serviceImplementation="com.redhat.devtools.lsp4ij.installation.definition.ServerInstallerManager"/>
+        <registryKey key="lsp4ij.diagnostics.contextAware"
+                     description="Keep LSP diagnostics in step with the code insight context of the file: remove highlighters left from another context and apply the diagnostics of opened documents again when module roots change."
+                     defaultValue="false"/>
         <registryKey key="lsp4ij.performance.optimizations.enabled"
                      description="Enable LSP4IJ performance optimizations: document symbol model caching, lock-free BFS traversal, and cooperative highlight awaiting. Disable if the optimizations cause unexpected behavior."
                      defaultValue="true"/>

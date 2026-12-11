@@ -18,6 +18,7 @@ import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import com.redhat.devtools.lsp4ij.LSPIJUtils;
 import com.redhat.devtools.lsp4ij.LanguageServersRegistry;
+import com.redhat.devtools.lsp4ij.LanguageServiceAccessor;
 import com.redhat.devtools.lsp4ij.client.indexing.ProjectIndexingManager;
 import com.redhat.devtools.lsp4ij.features.LSPPsiElement;
 import com.redhat.devtools.lsp4ij.features.semanticTokens.viewProvider.LSPSemanticTokensFileViewProvider;
@@ -57,4 +58,23 @@ public class LSPTargetElementEvaluator extends TargetElementEvaluatorEx2 {
         TextRange targetTextRange = LSPIJUtils.getWordRangeAt(editor.getDocument(), file, offset);
         return targetTextRange != null ? new LSPPsiElement(file, targetTextRange) : null;
     }
+
+    //OPEN IDE BEGIN
+    /**
+     * The word under the caret is not an implementation of itself: with a server that asks for it
+     * ({@link com.redhat.devtools.lsp4ij.client.features.LSPImplementationFeature#isSourceExcludedFromImplementations}),
+     * the platform does not add it to the targets of Go to Implementation(s). Otherwise the platform default.
+     */
+    @Override
+    public boolean includeSelfInGotoImplementation(@NotNull PsiElement element) {
+        if (element instanceof LSPPsiElement) {
+            PsiFile file = element.getContainingFile();
+            if (file != null && LanguageServiceAccessor.getInstance(file.getProject())
+                    .hasAny(file, ls -> ls.getClientFeatures().getImplementationFeature().isSourceExcludedFromImplementations(file))) {
+                return false;
+            }
+        }
+        return super.includeSelfInGotoImplementation(element);
+    }
+    //OPEN IDE END
 }

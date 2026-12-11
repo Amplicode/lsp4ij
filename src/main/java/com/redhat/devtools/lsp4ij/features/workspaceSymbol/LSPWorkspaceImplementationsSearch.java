@@ -15,6 +15,9 @@ import com.intellij.openapi.application.QueryExecutorBase;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.util.TextRange;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.redhat.devtools.lsp4ij.client.features.FileUriSupport;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.search.searches.DefinitionsScopedSearch;
@@ -109,6 +112,11 @@ public class LSPWorkspaceImplementationsSearch extends QueryExecutorBase<PsiElem
             if (!ContainerUtil.isEmpty(implementations)) {
                 // textDocument/implementations has been collected correctly
                 for (LocationData implementation : implementations) {
+                    //OPEN IDE BEGIN
+                    if (isSourceElement(implementation, element, file, document)) {
+                        continue;
+                    }
+                    //OPEN IDE END
                     if (!consumer.process(LSPPsiElementFactory.toPsiElement(implementation.location(), implementation.languageServer().getClientFeatures(), project))) {
                         return;
                     }
@@ -116,4 +124,30 @@ public class LSPWorkspaceImplementationsSearch extends QueryExecutorBase<PsiElem
             }
         }
     }
+
+    //OPEN IDE BEGIN
+    /**
+     * Whether the implementation is the element Go to Implementation(s) was invoked on, for a server that asks
+     * for it to be left out ({@link com.redhat.devtools.lsp4ij.client.features.LSPImplementationFeature#isSourceExcludedFromImplementations}).
+     */
+    private static boolean isSourceElement(@NotNull LocationData implementation,
+                                           @NotNull PsiElement element,
+                                           @NotNull PsiFile file,
+                                           @NotNull Document document) {
+        var clientFeatures = implementation.languageServer().getClientFeatures();
+        if (!clientFeatures.getImplementationFeature().isSourceExcludedFromImplementations(file)) {
+            return false;
+        }
+        var location = implementation.location();
+        if (location == null || location.getUri() == null || location.getRange() == null) {
+            return false;
+        }
+        VirtualFile locationFile = FileUriSupport.findFileByUri(location.getUri(), clientFeatures);
+        if (locationFile == null || !locationFile.equals(file.getVirtualFile())) {
+            return false;
+        }
+        TextRange locationRange = LSPIJUtils.toTextRange(location.getRange(), document);
+        return element.getTextRange().equals(locationRange);
+    }
+    //OPEN IDE END
 }

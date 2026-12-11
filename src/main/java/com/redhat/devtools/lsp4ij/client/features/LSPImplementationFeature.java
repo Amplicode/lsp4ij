@@ -58,6 +58,24 @@ public class LSPImplementationFeature extends AbstractLSPDocumentFeature {
     public boolean isImplementationForFunctionSupported(@NotNull PsiFile file) {
         return true;
     }
+
+    /**
+     * Returns true if Go to Implementation(s) must not list the element it was invoked on.
+     * <p>
+     * Some language servers answer textDocument/implementation with the declaration under the caret
+     * too (TypeScript does for an abstract class or an overridable method with a body), and the word
+     * under the caret is added by the platform when the caret is on a reference. Either way a single
+     * real implementation is then shown as a choice of two instead of being opened.
+     * <p>
+     * When true, a location equal to the source element (same file, same range) is dropped and the
+     * source element is not added to the targets. By default false: the previous behaviour.
+     *
+     * @param file the file Go to Implementation(s) was invoked in.
+     * @return true if the source element must not be listed among the implementations.
+     */
+    public boolean isSourceExcludedFromImplementations(@NotNull PsiFile file) {
+        return false;
+    }
     //OPEN IDE END
 
     public ImplementationCapabilityRegistry getImplementationCapabilityRegistry() {

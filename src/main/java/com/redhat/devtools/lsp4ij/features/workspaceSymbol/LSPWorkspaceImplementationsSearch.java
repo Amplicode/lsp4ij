@@ -17,7 +17,6 @@ import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.vfs.VirtualFile;
-import com.redhat.devtools.lsp4ij.client.features.FileUriSupport;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.search.searches.DefinitionsScopedSearch;
@@ -27,6 +26,7 @@ import com.redhat.devtools.lsp4ij.LSPFileSupport;
 import com.redhat.devtools.lsp4ij.LSPIJUtils;
 import com.redhat.devtools.lsp4ij.LanguageServiceAccessor;
 import com.redhat.devtools.lsp4ij.client.ExecuteLSPFeatureStatus;
+import com.redhat.devtools.lsp4ij.client.features.FileUriSupport;
 import com.redhat.devtools.lsp4ij.client.indexing.ProjectIndexingManager;
 import com.redhat.devtools.lsp4ij.features.LSPPsiElementFactory;
 import com.redhat.devtools.lsp4ij.features.implementation.LSPImplementationParams;
@@ -147,7 +147,14 @@ public class LSPWorkspaceImplementationsSearch extends QueryExecutorBase<PsiElem
             return false;
         }
         TextRange locationRange = LSPIJUtils.toTextRange(location.getRange(), document);
-        return element.getTextRange().equals(locationRange);
+        if (locationRange == null) {
+            return false;
+        }
+        // The word under the caret may miss a prefix the server counts in the name (`#run` of a private method).
+        TextRange elementRange = element.getTextRange();
+        return locationRange.contains(elementRange)
+                && locationRange.getEndOffset() == elementRange.getEndOffset()
+                && elementRange.getStartOffset() - locationRange.getStartOffset() <= 1;
     }
     //OPEN IDE END
 }

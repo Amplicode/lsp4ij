@@ -18,11 +18,9 @@ import com.intellij.codeInsight.inline.completion.elements.InlineCompletionGrayT
 import com.intellij.codeInsight.inline.completion.elements.InlineCompletionSkipTextElement
 import com.intellij.codeInsight.inline.completion.suggestion.InlineCompletionSuggestion
 import com.intellij.codeInsight.inline.completion.suggestion.InlineCompletionVariant
-import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.progress.ProcessCanceledException
-import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiFile
 import com.redhat.devtools.lsp4ij.LSPFileSupport
 import com.redhat.devtools.lsp4ij.LSPIJUtils
@@ -204,18 +202,15 @@ class LSPInlineCompletionProvider : DebouncedInlineCompletionProvider() {
      * answer: otherwise LSP4IJ would silence every other inline completion provider (e.g. Full Line completion) in
      * every file without such a server.
      *
-     * Runs on the EDT for every keystroke: the check is in-memory, no I/O and no server start.
+     * Runs on the EDT for every keystroke: the check is in-memory, no I/O and no server start. The file comes from the
+     * platform's own request rather than from a read action of ours: a read action on the EDT without the write-intent
+     * lock waits for a background write action.
      */
     override fun isEnabled(event: InlineCompletionEvent): Boolean {
-        val editor = when (event) {
-            is InlineCompletionEvent.DocumentChange -> event.editor
-            is InlineCompletionEvent.DirectCall -> event.editor
-            else -> return false
+        if (event !is InlineCompletionEvent.DocumentChange && event !is InlineCompletionEvent.DirectCall) {
+            return false
         }
-        val project = editor.project ?: return false
-        return ReadAction.compute<Boolean, RuntimeException> {
-            val file = PsiDocumentManager.getInstance(project).getPsiFile(editor.document)
-            file != null && hasInlineCompletionServer(file)
-        }
+        val file = event.toRequest()?.file ?: return false
+        return hasInlineCompletionServer(file)
     }
 }

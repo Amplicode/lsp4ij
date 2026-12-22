@@ -11,6 +11,7 @@ import com.redhat.devtools.lsp4ij.InlineCompletionTestCase
 import com.redhat.devtools.lsp4ij.JSONUtils
 import com.redhat.devtools.lsp4ij.LanguageServerManager
 import com.redhat.devtools.lsp4ij.LanguageServersRegistry
+import com.redhat.devtools.lsp4ij.ServerStatus
 import com.redhat.devtools.lsp4ij.features.inlineCompletion.LSPInlineCompletionProvider
 import com.redhat.devtools.lsp4ij.mock.MockLanguageServer
 import com.redhat.devtools.lsp4ij.mock.MockLanguageServerDefinition
@@ -20,6 +21,8 @@ import org.eclipse.lsp4j.InlineCompletionList
 import org.eclipse.lsp4j.jsonrpc.messages.Either
 import org.jetbrains.annotations.ApiStatus
 import java.util.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlin.time.Duration
 
 /**
@@ -64,6 +67,11 @@ class LSPInlineCompletionTestDSL(
             // Configure mock
             mockServer.setTimeToProceedQueries(200)
             mockServer.setInlineCompletion(inlineCompletion)
+        }
+        // The provider is enabled only once the server has started: typing before that opens no session.
+        val manager = LanguageServerManager.getInstance(fixture.project)
+        withTimeout(10_000) {
+            while (manager.getServerStatus(definition.id) != ServerStatus.started) delay(20)
         }
     }
 

@@ -18,9 +18,12 @@ import com.intellij.codeInsight.inline.completion.elements.InlineCompletionGrayT
 import com.intellij.codeInsight.inline.completion.elements.InlineCompletionSkipTextElement
 import com.intellij.codeInsight.inline.completion.suggestion.InlineCompletionSuggestion
 import com.intellij.codeInsight.inline.completion.suggestion.InlineCompletionVariant
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.psi.PsiDocumentManager
+import com.intellij.psi.PsiFile
 import com.redhat.devtools.lsp4ij.LSPFileSupport
 import com.redhat.devtools.lsp4ij.LSPIJUtils
 import com.redhat.devtools.lsp4ij.LanguageServiceAccessor
@@ -48,6 +51,17 @@ class LSPInlineCompletionProvider : DebouncedInlineCompletionProvider() {
     companion object {
         private val logger = Logger.getInstance(LSPInlineCompletionProvider::class.java)
         private val DEBOUNCE_DELAY = 300.milliseconds
+
+        /**
+         * Whether a started language server of [file] has the inline completion feature enabled and supported.
+         *
+         * In-memory only (the started servers and the file's server mappings), so it is cheap enough for the EDT.
+         */
+        private fun hasInlineCompletionServer(file: PsiFile): Boolean =
+            LanguageServiceAccessor.getInstance(file.project).hasAny(file) { ls ->
+                ls.clientFeatures.inlineCompletionFeature.isEnabled(file) &&
+                        ls.clientFeatures.inlineCompletionFeature.isSupported(file)
+            }
     }
 
     override val id: InlineCompletionProviderID = InlineCompletionProviderID("LSPInlineCompletionProvider")
@@ -61,18 +75,9 @@ class LSPInlineCompletionProvider : DebouncedInlineCompletionProvider() {
     }
 
     override suspend fun getSuggestionDebounced(request: InlineCompletionRequest): InlineCompletionSuggestion {
-        // Check if any language server supports inline completion for this file
+        // Checked again: the server may have stopped between isEnabled and this debounced request
         val file = request.file
-        val project = file.project
-        if (!LanguageServiceAccessor.getInstance(project).hasAny(
-                file,
-                // The inline completion feature must be enabled and supported for the file's language server
-                { ls ->
-                    ls.clientFeatures.inlineCompletionFeature.isEnabled(file) &&
-                            ls.clientFeatures.inlineCompletionFeature.isSupported(file)
-                }
-            )
-        ) {
+        if (!hasInlineCompletionServer(file)) {
             return InlineCompletionSuggestion.Empty
         }
 
@@ -193,11 +198,24 @@ class LSPInlineCompletionProvider : DebouncedInlineCompletionProvider() {
         }
     }
 
+    /**
+     * The platform serves an event with the FIRST provider whose `isEnabled` is true and never falls back to the next
+     * one when the suggestion is empty. So this must say yes only when a language server of the file can actually
+     * answer: otherwise LSP4IJ would silence every other inline completion provider (e.g. Full Line completion) in
+     * every file without such a server.
+     *
+     * Runs on the EDT for every keystroke: the check is in-memory, no I/O and no server start.
+     */
     override fun isEnabled(event: InlineCompletionEvent): Boolean {
-        // This runs on EDT — keep it fast, no I/O
-        // Accept typing events and direct calls
-        // The real check for language server support happens in getSuggestionDebounced
-        return event is InlineCompletionEvent.DocumentChange ||
-                event is InlineCompletionEvent.DirectCall
+        val editor = when (event) {
+            is InlineCompletionEvent.DocumentChange -> event.editor
+            is InlineCompletionEvent.DirectCall -> event.editor
+            else -> return false
+        }
+        val project = editor.project ?: return false
+        return ReadAction.compute<Boolean, RuntimeException> {
+            val file = PsiDocumentManager.getInstance(project).getPsiFile(editor.document)
+            file != null && hasInlineCompletionServer(file)
+        }
     }
 }
